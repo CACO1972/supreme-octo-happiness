@@ -1,0 +1,674 @@
+import { useState, useCallback } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { motion, AnimatePresence } from 'framer-motion'
+import { ArrowLeft, ArrowRight, Check, Loader2, Camera, Upload, CreditCard, Calendar, Lock, MessageCircle } from 'lucide-react'
+import {
+  MOTIVOS, URGENCIAS, EVALUACION_PREMIUM, WHATSAPP, formatCLP,
+  type MotivoConsulta, type Urgencia,
+} from '@/lib/constants'
+import { generarDiagnostico, type DiagnosticoResult } from '@/lib/diagnostico-engine'
+
+const STEP_LABELS = [
+  'Motivo', 'Síntomas', 'Fotos', 'Análisis IA', 'Inversión', 'Pago', 'Agenda',
+]
+
+// ═══════════════════════════════════════════════════
+// MAIN WIZARD
+// ═══════════════════════════════════════════════════
+export default function Nuevo() {
+  const navigate = useNavigate()
+  const [step, setStep] = useState(1)
+  const [analyzing, setAnalyzing] = useState(false)
+  const [paid, setPaid] = useState(false)
+
+  // Wizard state
+  const [motivo, setMotivo] = useState<MotivoConsulta | null>(null)
+  const [sintomas, setSintomas] = useState<string[]>([])
+  const [urgencia, setUrgencia] = useState<Urgencia | null>(null)
+  const [fotos, setFotos] = useState<File[]>([])
+  const [diagnostico, setDiagnostico] = useState<DiagnosticoResult | null>(null)
+  const [nombre, setNombre] = useState('')
+  const [telefono, setTelefono] = useState('')
+  const [email, setEmail] = useState('')
+
+  const canProceed = useCallback((): boolean => {
+    switch (step) {
+      case 1: return motivo !== null
+      case 2: return urgencia !== null
+      case 3: return true // fotos optional
+      case 4: return diagnostico !== null && !analyzing
+      case 5: return true
+      case 6: return paid
+      case 7: return true
+      default: return false
+    }
+  }, [step, motivo, urgencia, diagnostico, analyzing, paid])
+
+  const handleNext = async () => {
+    if (!canProceed()) return
+    if (step === 3 && !diagnostico) {
+      // Run diagnostico before going to step 4
+      setStep(4)
+      setAnalyzing(true)
+      await new Promise(r => setTimeout(r, 3000))
+      const result = generarDiagnostico(motivo!, sintomas, urgencia!, fotos.length > 0)
+      setDiagnostico(result)
+      setAnalyzing(false)
+      return
+    }
+    if (step < 7) setStep(step + 1)
+  }
+
+  const handleBack = () => {
+    if (step > 1) setStep(step - 1)
+  }
+
+  return (
+    <div className="min-h-screen pt-20 pb-12 px-5">
+      <div className="max-w-2xl mx-auto">
+        {/* Progress bar */}
+        <div className="mb-8">
+          <div className="flex items-center justify-between mb-3">
+            <p className="text-xs text-miro-gray">Paso {step} de 7</p>
+            <p className="text-xs text-miro-gray">{STEP_LABELS[step - 1]}</p>
+          </div>
+          <div className="h-1 bg-miro-dark rounded-full overflow-hidden">
+            <motion.div
+              className="h-full bg-miro-gold rounded-full"
+              animate={{ width: `${(step / 7) * 100}%` }}
+              transition={{ duration: 0.4 }}
+            />
+          </div>
+          {/* Step dots */}
+          <div className="flex justify-between mt-3">
+            {STEP_LABELS.map((label, i) => (
+              <div key={label} className="flex flex-col items-center">
+                <div className={`w-2.5 h-2.5 rounded-full transition-colors ${
+                  i + 1 <= step ? 'bg-miro-gold' : 'bg-miro-gray-dark'
+                }`} />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Step content */}
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={step}
+            initial={{ opacity: 0, x: 20 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -20 }}
+            transition={{ duration: 0.3 }}
+          >
+            {step === 1 && <StepMotivo motivo={motivo} setMotivo={setMotivo} />}
+            {step === 2 && <StepSintomas sintomas={sintomas} setSintomas={setSintomas} urgencia={urgencia} setUrgencia={setUrgencia} motivo={motivo} />}
+            {step === 3 && <StepFotos fotos={fotos} setFotos={setFotos} />}
+            {step === 4 && <StepDiagnostico diagnostico={diagnostico} analyzing={analyzing} />}
+            {step === 5 && <StepAranceles diagnostico={diagnostico} />}
+            {step === 6 && <StepPago nombre={nombre} setNombre={setNombre} telefono={telefono} setTelefono={setTelefono} email={email} setEmail={setEmail} paid={paid} setPaid={setPaid} />}
+            {step === 7 && <StepAgenda nombre={nombre} telefono={telefono} diagnostico={diagnostico} navigate={navigate} />}
+          </motion.div>
+        </AnimatePresence>
+
+        {/* Navigation */}
+        <div className="flex items-center justify-between mt-8 pt-6 border-t border-white/[0.04]">
+          <button
+            onClick={handleBack}
+            disabled={step === 1}
+            className="btn-ghost flex items-center gap-2 disabled:opacity-30"
+          >
+            <ArrowLeft size={16} /> Atrás
+          </button>
+
+          {step < 7 && step !== 6 && (
+            <button
+              onClick={handleNext}
+              disabled={!canProceed()}
+              className="btn-gold flex items-center gap-2"
+            >
+              {step === 3 ? 'Analizar con IA' : 'Siguiente'}
+              <ArrowRight size={16} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ═══════════════════════════════════════════════════
+// STEP 1: MOTIVO
+// ═══════════════════════════════════════════════════
+function StepMotivo({ motivo, setMotivo }: { motivo: MotivoConsulta | null; setMotivo: (m: MotivoConsulta) => void }) {
+  return (
+    <div>
+      <h2 className="font-display text-2xl md:text-3xl font-semibold mb-2">¿Qué te trae a Clínica Miró?</h2>
+      <p className="text-miro-gray mb-8">Selecciona el motivo principal de tu consulta</p>
+      <div className="grid grid-cols-2 gap-3">
+        {MOTIVOS.map((m) => (
+          <button
+            key={m.id}
+            onClick={() => setMotivo(m.id)}
+            className={`card-dark p-5 text-left transition-all hover:border-miro-gold/30 ${
+              motivo === m.id ? 'border-miro-gold bg-miro-gold/5' : ''
+            }`}
+          >
+            <span className="text-2xl mb-2 block">{m.icon}</span>
+            <p className="font-semibold text-sm">{m.label}</p>
+            <p className="text-miro-gray text-xs mt-1">{m.desc}</p>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// ═══════════════════════════════════════════════════
+// STEP 2: SÍNTOMAS + URGENCIA
+// ═══════════════════════════════════════════════════
+function StepSintomas({ sintomas, setSintomas, urgencia, setUrgencia, motivo }: {
+  sintomas: string[]; setSintomas: (s: string[]) => void
+  urgencia: Urgencia | null; setUrgencia: (u: Urgencia) => void
+  motivo: MotivoConsulta | null
+}) {
+  const SINTOMAS_OPTIONS = [
+    'Dolor al masticar', 'Sensibilidad al frío/calor', 'Sangrado de encías',
+    'Diente flojo', 'Mal aliento', 'Diente roto o fracturado',
+    'Rechinar de dientes', 'Hinchazón', 'Manchas en dientes',
+    'Dificultad para abrir la boca',
+  ]
+
+  const toggleSintoma = (s: string) => {
+    setSintomas(sintomas.includes(s) ? sintomas.filter(x => x !== s) : [...sintomas, s])
+  }
+
+  return (
+    <div>
+      <h2 className="font-display text-2xl md:text-3xl font-semibold mb-2">Cuéntanos más</h2>
+      <p className="text-miro-gray mb-6">Selecciona los síntomas que presentas (opcional)</p>
+
+      <div className="flex flex-wrap gap-2 mb-8">
+        {SINTOMAS_OPTIONS.map((s) => (
+          <button
+            key={s}
+            onClick={() => toggleSintoma(s)}
+            className={`px-3.5 py-2 rounded-full text-xs font-medium border transition-all ${
+              sintomas.includes(s)
+                ? 'border-miro-gold bg-miro-gold/10 text-miro-gold'
+                : 'border-white/10 text-miro-gray hover:border-white/20'
+            }`}
+          >
+            {s}
+          </button>
+        ))}
+      </div>
+
+      <h3 className="font-semibold mb-3">¿Qué tan urgente es?</h3>
+      <div className="space-y-2">
+        {URGENCIAS.map((u) => (
+          <button
+            key={u.id}
+            onClick={() => setUrgencia(u.id)}
+            className={`w-full card-dark p-4 text-left flex items-center gap-4 transition-all hover:border-miro-gold/30 ${
+              urgencia === u.id ? 'border-miro-gold bg-miro-gold/5' : ''
+            }`}
+          >
+            <div className={`w-3 h-3 rounded-full ${
+              u.id === 'urgente' ? 'bg-red-400' : u.id === 'pronto' ? 'bg-yellow-400' : 'bg-green-400'
+            }`} />
+            <div>
+              <p className="font-semibold text-sm">{u.label}</p>
+              <p className="text-miro-gray text-xs">{u.desc}</p>
+            </div>
+            {urgencia === u.id && <Check size={16} className="text-miro-gold ml-auto" />}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// ═══════════════════════════════════════════════════
+// STEP 3: FOTOS (optional)
+// ═══════════════════════════════════════════════════
+function StepFotos({ fotos, setFotos }: { fotos: File[]; setFotos: (f: File[]) => void }) {
+  const handleFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files) {
+      setFotos([...fotos, ...Array.from(e.target.files)])
+    }
+  }
+
+  const removePhoto = (idx: number) => {
+    setFotos(fotos.filter((_, i) => i !== idx))
+  }
+
+  return (
+    <div>
+      <h2 className="font-display text-2xl md:text-3xl font-semibold mb-2">Sube fotos (opcional)</h2>
+      <p className="text-miro-gray mb-8">Una foto de tu zona de interés mejora el pre-diagnóstico</p>
+
+      <label className="card-dark border-dashed border-2 border-white/10 p-10 flex flex-col items-center justify-center cursor-pointer hover:border-miro-gold/30 transition-colors">
+        <Camera size={32} className="text-miro-gray mb-3" />
+        <p className="text-sm font-medium">Toca para subir una foto</p>
+        <p className="text-xs text-miro-gray mt-1">JPG, PNG — máx 10MB</p>
+        <input type="file" accept="image/*" multiple onChange={handleFiles} className="hidden" />
+      </label>
+
+      {fotos.length > 0 && (
+        <div className="mt-4 flex gap-3 flex-wrap">
+          {fotos.map((f, i) => (
+            <div key={i} className="relative group">
+              <img
+                src={URL.createObjectURL(f)}
+                alt={`Foto ${i + 1}`}
+                className="w-20 h-20 rounded-lg object-cover border border-white/10"
+              />
+              <button
+                onClick={() => removePhoto(i)}
+                className="absolute -top-2 -right-2 w-5 h-5 bg-red-500 rounded-full text-white text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <p className="text-xs text-miro-gray/60 mt-6">
+        Tus fotos son confidenciales y solo serán vistas por tu equipo clínico.
+        Puedes continuar sin fotos.
+      </p>
+    </div>
+  )
+}
+
+// ═══════════════════════════════════════════════════
+// STEP 4: DIAGNÓSTICO IA
+// ═══════════════════════════════════════════════════
+function StepDiagnostico({ diagnostico, analyzing }: { diagnostico: DiagnosticoResult | null; analyzing: boolean }) {
+  if (analyzing) {
+    return (
+      <div className="text-center py-16">
+        <Loader2 size={48} className="text-miro-gold animate-spin mx-auto mb-6" />
+        <h2 className="font-display text-2xl font-semibold mb-2">Analizando con IA</h2>
+        <p className="text-miro-gray">SCANDENT está procesando tu información...</p>
+        <div className="mt-6 space-y-2 max-w-xs mx-auto">
+          {['Evaluando síntomas', 'Análisis de riesgo', 'Generando recomendaciones'].map((t, i) => (
+            <motion.div
+              key={t}
+              className="flex items-center gap-3 text-sm text-miro-gray"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ delay: i * 0.8 }}
+            >
+              <Check size={14} className="text-miro-gold" /> {t}
+            </motion.div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  if (!diagnostico) return null
+
+  const riesgoColors = {
+    bajo: 'text-green-400 bg-green-400/10 border-green-400/30',
+    moderado: 'text-yellow-400 bg-yellow-400/10 border-yellow-400/30',
+    alto: 'text-red-400 bg-red-400/10 border-red-400/30',
+  }
+
+  return (
+    <div>
+      <h2 className="font-display text-2xl md:text-3xl font-semibold mb-2">{diagnostico.titulo}</h2>
+      <p className="text-miro-gray mb-6">Pre-diagnóstico generado por SCANDENT IA</p>
+
+      {/* Risk badge */}
+      <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-full border text-sm font-medium mb-6 ${riesgoColors[diagnostico.nivelRiesgo]}`}>
+        Nivel de atención: {diagnostico.nivelRiesgo.charAt(0).toUpperCase() + diagnostico.nivelRiesgo.slice(1)}
+      </div>
+
+      {/* Score bar */}
+      <div className="card-dark p-5 mb-6">
+        <div className="flex justify-between text-xs text-miro-gray mb-2">
+          <span>Score de complejidad</span>
+          <span className="font-semibold text-miro-white">{diagnostico.score}/100</span>
+        </div>
+        <div className="h-2 bg-miro-dark rounded-full overflow-hidden">
+          <motion.div
+            className={`h-full rounded-full ${
+              diagnostico.score >= 65 ? 'bg-red-400' : diagnostico.score >= 40 ? 'bg-yellow-400' : 'bg-green-400'
+            }`}
+            initial={{ width: 0 }}
+            animate={{ width: `${diagnostico.score}%` }}
+            transition={{ duration: 1, delay: 0.3 }}
+          />
+        </div>
+      </div>
+
+      <p className="text-sm text-miro-white/80 leading-relaxed mb-6">{diagnostico.descripcion}</p>
+
+      {/* Recomendaciones */}
+      <div className="card-dark p-5 mb-4">
+        <p className="font-semibold text-sm mb-3">Recomendaciones</p>
+        <ul className="space-y-2">
+          {diagnostico.recomendaciones.map((r) => (
+            <li key={r} className="flex items-start gap-2 text-sm text-miro-gray">
+              <span className="text-miro-gold mt-0.5">•</span> {r}
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {/* Tratamientos */}
+      <div className="card-dark p-5">
+        <p className="font-semibold text-sm mb-3">Tratamientos posibles</p>
+        <div className="flex flex-wrap gap-2">
+          {diagnostico.tratamientosSugeridos.map((t) => (
+            <span key={t} className="px-3 py-1.5 rounded-full bg-miro-gold/10 text-miro-gold text-xs font-medium">
+              {t}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <p className="text-xs text-miro-gray/60 mt-4">
+        ⚠️ Este es un pre-diagnóstico orientativo. La evaluación presencial confirmará el diagnóstico definitivo.
+      </p>
+    </div>
+  )
+}
+
+// ═══════════════════════════════════════════════════
+// STEP 5: ARANCELES
+// ═══════════════════════════════════════════════════
+function StepAranceles({ diagnostico }: { diagnostico: DiagnosticoResult | null }) {
+  if (!diagnostico) return null
+
+  return (
+    <div>
+      <h2 className="font-display text-2xl md:text-3xl font-semibold mb-2">Inversión estimada</h2>
+      <p className="text-miro-gray mb-8">Transparencia total en precios</p>
+
+      <div className="card-dark p-6 mb-6">
+        <div className="flex items-center justify-between mb-4">
+          <p className="text-sm text-miro-gray">Rango estimado para tu caso</p>
+          <span className="text-xs text-miro-gold bg-miro-gold/10 px-2.5 py-1 rounded-full">Desde Dentalink</span>
+        </div>
+        <div className="flex items-baseline gap-3">
+          <p className="font-display text-3xl font-semibold">{formatCLP(diagnostico.precioEstimadoMin)}</p>
+          <span className="text-miro-gray">—</span>
+          <p className="font-display text-3xl font-semibold">{formatCLP(diagnostico.precioEstimadoMax)}</p>
+        </div>
+        <p className="text-xs text-miro-gray mt-3">
+          El presupuesto final se define en la evaluación presencial según tu caso específico.
+        </p>
+      </div>
+
+      {/* Financiamiento */}
+      <div className="card-dark p-6">
+        <p className="font-semibold mb-4">Opciones de financiamiento</p>
+        <div className="space-y-3">
+          {[
+            { cuotas: '3 cuotas', interes: 'Sin interés', badge: 'Popular' },
+            { cuotas: '6 cuotas', interes: 'Con interés bancario', badge: null },
+            { cuotas: '12 cuotas', interes: 'Con interés bancario', badge: null },
+            { cuotas: 'PAC/PAT', interes: 'Débito automático', badge: 'Convenio' },
+          ].map((f) => (
+            <div key={f.cuotas} className="flex items-center justify-between p-3 rounded-lg bg-miro-dark">
+              <div>
+                <p className="text-sm font-medium">{f.cuotas}</p>
+                <p className="text-xs text-miro-gray">{f.interes}</p>
+              </div>
+              {f.badge && (
+                <span className="text-[10px] bg-miro-gold/10 text-miro-gold px-2 py-0.5 rounded-full font-medium">
+                  {f.badge}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-6 card-dark p-5 border-miro-gold/20">
+        <p className="text-sm font-semibold mb-1">Evaluación Premium</p>
+        <p className="text-xs text-miro-gray mb-3">
+          Para continuar con la agenda, debes completar el pago de la evaluación ({EVALUACION_PREMIUM.precioFormateado}).
+          Este monto se descuenta del tratamiento si decides realizarlo.
+        </p>
+        <div className="flex items-center gap-2 text-miro-gold text-xs">
+          <Lock size={12} />
+          Pago seguro — se descuenta del tratamiento final
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ═══════════════════════════════════════════════════
+// STEP 6: PAGO
+// ═══════════════════════════════════════════════════
+function StepPago({ nombre, setNombre, telefono, setTelefono, email, setEmail, paid, setPaid }: {
+  nombre: string; setNombre: (v: string) => void
+  telefono: string; setTelefono: (v: string) => void
+  email: string; setEmail: (v: string) => void
+  paid: boolean; setPaid: (v: boolean) => void
+}) {
+  const [processing, setProcessing] = useState(false)
+  const [method, setMethod] = useState<'mercadopago' | 'flow' | null>(null)
+
+  const canPay = nombre.trim().length > 2 && telefono.trim().length >= 8 && method !== null
+
+  const handlePay = async () => {
+    if (!canPay) return
+    setProcessing(true)
+    // Simular procesamiento (aquí va la integración real con MercadoPago/Flow)
+    await new Promise(r => setTimeout(r, 2500))
+    setPaid(true)
+    setProcessing(false)
+  }
+
+  if (paid) {
+    return (
+      <div className="text-center py-12">
+        <motion.div
+          initial={{ scale: 0 }}
+          animate={{ scale: 1 }}
+          className="w-16 h-16 bg-green-500/20 rounded-full flex items-center justify-center mx-auto mb-6"
+        >
+          <Check size={32} className="text-green-400" />
+        </motion.div>
+        <h2 className="font-display text-2xl font-semibold mb-2">¡Pago confirmado!</h2>
+        <p className="text-miro-gray mb-6">Tu evaluación premium está reservada</p>
+        <p className="text-sm text-miro-gray mb-8">
+          Ahora puedes elegir tu horario preferido o contactarnos por WhatsApp.
+        </p>
+        <button
+          onClick={() => {
+            // Move to step 7 (agenda)
+            const nextBtn = document.querySelector('[data-next-step]') as HTMLButtonElement
+            if (nextBtn) nextBtn.click()
+          }}
+          className="btn-gold"
+        >
+          Elegir horario →
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div>
+      <h2 className="font-display text-2xl md:text-3xl font-semibold mb-2">Pago de Evaluación</h2>
+      <p className="text-miro-gray mb-6">Completa el pago para desbloquear tu agenda</p>
+
+      <div className="card-dark p-5 mb-6 flex items-center justify-between">
+        <div>
+          <p className="font-semibold">Evaluación Premium con IA</p>
+          <p className="text-xs text-miro-gray mt-1">{EVALUACION_PREMIUM.duracion} · Se descuenta del tratamiento</p>
+        </div>
+        <p className="font-display text-2xl font-semibold text-miro-gold">{EVALUACION_PREMIUM.precioFormateado}</p>
+      </div>
+
+      {/* Datos del paciente */}
+      <div className="space-y-3 mb-6">
+        <input
+          type="text"
+          placeholder="Nombre completo *"
+          value={nombre}
+          onChange={(e) => setNombre(e.target.value)}
+          className="input-dark"
+        />
+        <input
+          type="tel"
+          placeholder="Teléfono * (+56 9 1234 5678)"
+          value={telefono}
+          onChange={(e) => setTelefono(e.target.value)}
+          className="input-dark"
+        />
+        <input
+          type="email"
+          placeholder="Email (opcional)"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          className="input-dark"
+        />
+      </div>
+
+      {/* Método de pago */}
+      <p className="font-semibold text-sm mb-3">Método de pago</p>
+      <div className="grid grid-cols-2 gap-3 mb-6">
+        <button
+          onClick={() => setMethod('mercadopago')}
+          className={`card-dark p-4 text-center transition-all ${
+            method === 'mercadopago' ? 'border-miro-gold bg-miro-gold/5' : 'hover:border-white/20'
+          }`}
+        >
+          <CreditCard size={20} className="mx-auto mb-2 text-blue-400" />
+          <p className="text-sm font-medium">MercadoPago</p>
+          <p className="text-[10px] text-miro-gray mt-1">Tarjeta crédito/débito</p>
+        </button>
+        <button
+          onClick={() => setMethod('flow')}
+          className={`card-dark p-4 text-center transition-all ${
+            method === 'flow' ? 'border-miro-gold bg-miro-gold/5' : 'hover:border-white/20'
+          }`}
+        >
+          <CreditCard size={20} className="mx-auto mb-2 text-green-400" />
+          <p className="text-sm font-medium">Flow</p>
+          <p className="text-[10px] text-miro-gray mt-1">WebPay / Transferencia</p>
+        </button>
+      </div>
+
+      <button
+        onClick={handlePay}
+        disabled={!canPay || processing}
+        className="btn-gold w-full flex items-center justify-center gap-2"
+      >
+        {processing ? (
+          <>
+            <Loader2 size={16} className="animate-spin" />
+            Procesando...
+          </>
+        ) : (
+          <>
+            <Lock size={14} />
+            Pagar {EVALUACION_PREMIUM.precioFormateado}
+          </>
+        )}
+      </button>
+
+      <p className="text-xs text-miro-gray/60 text-center mt-4">
+        Pago seguro encriptado. Si decides realizarte el tratamiento, este monto se descuenta del total.
+      </p>
+    </div>
+  )
+}
+
+// ═══════════════════════════════════════════════════
+// STEP 7: AGENDA (solo visible después del pago)
+// ═══════════════════════════════════════════════════
+function StepAgenda({ nombre, telefono, diagnostico, navigate }: {
+  nombre: string; telefono: string; diagnostico: DiagnosticoResult | null
+  navigate: ReturnType<typeof useNavigate>
+}) {
+  const [selectedSlot, setSelectedSlot] = useState<string | null>(null)
+  const [booking, setBooking] = useState(false)
+
+  // Generar slots de ejemplo (en producción → Dentalink API)
+  const today = new Date()
+  const slots: { date: string; time: string; id: string }[] = []
+  for (let d = 1; d <= 5; d++) {
+    const date = new Date(today)
+    date.setDate(today.getDate() + d)
+    if (date.getDay() === 0) continue // Skip domingo
+    const dateStr = date.toLocaleDateString('es-CL', { weekday: 'short', day: 'numeric', month: 'short' })
+    for (const time of ['09:00', '10:30', '12:00', '15:00', '16:30']) {
+      slots.push({ date: dateStr, time, id: `${d}-${time}` })
+    }
+  }
+
+  const handleBook = async () => {
+    if (!selectedSlot) return
+    setBooking(true)
+    await new Promise(r => setTimeout(r, 2000))
+    navigate('/gracias', { state: { nombre, tipo: 'agenda', slot: selectedSlot } })
+  }
+
+  const handleWhatsApp = () => {
+    const msg = `Hola, soy ${nombre}. Pagué mi evaluación premium y quiero agendar. Mi diagnóstico fue: ${diagnostico?.titulo || 'Consulta general'}.`
+    window.open(WHATSAPP.waLinkNuevos(msg), '_blank')
+  }
+
+  return (
+    <div>
+      <h2 className="font-display text-2xl md:text-3xl font-semibold mb-2">Elige tu horario</h2>
+      <p className="text-miro-gray mb-6">Selecciona el día y hora que prefieras</p>
+
+      {/* Slots grid */}
+      <div className="space-y-4 max-h-[400px] overflow-y-auto pr-2">
+        {Array.from(new Set(slots.map(s => s.date))).map((date) => (
+          <div key={date}>
+            <p className="text-xs text-miro-gray uppercase tracking-wider mb-2">{date}</p>
+            <div className="flex flex-wrap gap-2">
+              {slots.filter(s => s.date === date).map((slot) => (
+                <button
+                  key={slot.id}
+                  onClick={() => setSelectedSlot(slot.id)}
+                  className={`px-4 py-2 rounded-lg text-sm font-medium border transition-all ${
+                    selectedSlot === slot.id
+                      ? 'border-miro-gold bg-miro-gold/10 text-miro-gold'
+                      : 'border-white/10 text-miro-gray hover:border-white/20'
+                  }`}
+                >
+                  {slot.time}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-6 space-y-3">
+        <button
+          onClick={handleBook}
+          disabled={!selectedSlot || booking}
+          className="btn-gold w-full flex items-center justify-center gap-2"
+        >
+          {booking ? (
+            <><Loader2 size={16} className="animate-spin" /> Agendando...</>
+          ) : (
+            <><Calendar size={16} /> Confirmar Agenda</>
+          )}
+        </button>
+
+        <button
+          onClick={handleWhatsApp}
+          className="btn-outline w-full flex items-center justify-center gap-2"
+        >
+          <MessageCircle size={16} />
+          Agendar por WhatsApp
+        </button>
+      </div>
+    </div>
+  )
+}
